@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### CI
+
+- Refresh Node types, formatter, lint, bundler, Vite, and Node setup action dependencies while preserving the two-day cooldown, runtime requirements, and zero runtime dependencies. Thanks @dependabot[bot].
+
 ## 0.1.3 - 2026-11-25
 
 **Highlights:** Preserve navigation and cache state across joined loads, revalidation, and router restarts; reduce unnecessary subscriber updates.
