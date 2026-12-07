@@ -46,6 +46,9 @@ edit generated output by hand.
 - Keep one logical change per pull request.
 - Use a conventional title such as `fix(loading): suppress stale loader result`.
 - Explain the problem, the chosen solution, and compatibility implications.
+- In the opening problem statement, name the affected router surface (matching,
+  navigation, loader lifecycle, caching, subscriptions, history adapters, exports,
+  or types) rather than the code-level cause.
 - Add or update tests for behavior changes.
 - Cover affected matching, history, loader, cache, subscription, or lifecycle
   paths when behavior is shared.
