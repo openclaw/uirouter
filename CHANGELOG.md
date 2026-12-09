@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Leave a settled active route unchanged during preload. A failed or missing page stays failed until navigation or revalidation retries it and updates the router status together with the match. Thanks @SebTardif.
+
 ### CI
 
 - Refresh Node types, formatter, lint, bundler, Vite, and Node setup action dependencies while preserving the two-day cooldown, runtime requirements, and zero runtime dependencies. Thanks @dependabot[bot].
