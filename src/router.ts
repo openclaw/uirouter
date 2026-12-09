@@ -474,7 +474,14 @@ export function createRouter<
     const existing = matches.getMatch(matchId);
     const cached = matches.getCachedMatch(matchId);
     const active = matches.getActiveMatch();
-    if (active?.id === matchId && active.status === "success" && !active.invalid) {
+    if (
+      active?.id === matchId &&
+      !active.invalid &&
+      (active.status === "success" ||
+        active.status === "error" ||
+        active.status === "notFound" ||
+        active.status === "redirected")
+    ) {
       return Promise.resolve();
     }
     const match =

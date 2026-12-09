@@ -1,0 +1,58 @@
+import { describe, expect, it, vi } from "vitest";
+import { createRouter, notFound, redirect } from "../src/index";
+
+describe("preload of a settled active match", () => {
+  it("does not replace an active error with a later successful preload", async () => {
+    const boom = new Error("boom");
+    const loader = vi.fn(() => {
+      throw boom;
+    });
+    const router = createRouter({
+      routes: [{ id: "page", path: "/page", component: () => "page", loader }],
+    });
+    await expect(router.navigate("page", undefined)).rejects.toBe(boom);
+    expect(router.getState().status).toBe("error");
+    loader.mockImplementation(() => "fresh");
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("error");
+    expect(router.getState().matches[0]).toMatchObject({ status: "error", error: boom });
+    expect(router.getState().matches[0].data).not.toBe("fresh");
+    router.stop();
+  });
+
+  it("does not replace an active notFound match", async () => {
+    const missing = notFound({ code: "missing" });
+    const loader = vi.fn(() => missing);
+    const router = createRouter({
+      routes: [{ id: "page", path: "/page", component: () => "page", loader }],
+    });
+    await expect(router.navigate("page", undefined)).rejects.toBe(missing);
+    expect(router.getState().status).toBe("notFound");
+    loader.mockImplementation(() => "fresh");
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("notFound");
+    expect(router.getState().matches[0].status).toBe("notFound");
+    expect(router.getState().matches[0].data).not.toBe("fresh");
+    router.stop();
+  });
+
+  it("does not apply a redirect from a preload of a failed active match", async () => {
+    const boom = new Error("boom");
+    const loader = vi.fn(() => {
+      throw boom;
+    });
+    const router = createRouter({
+      routes: [
+        { id: "page", path: "/page", component: () => "page", loader },
+        { id: "other", path: "/other", component: () => "other" },
+      ],
+    });
+    await expect(router.navigate("page", undefined)).rejects.toBe(boom);
+    loader.mockImplementation(() => redirect("/other"));
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("error");
+    expect(router.getState().location.pathname).toBe("/page");
+    expect(router.getState().matches[0].error).toBe(boom);
+    router.stop();
+  });
+});
