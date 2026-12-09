@@ -62,4 +62,58 @@ describe("preload of a settled active match", () => {
     expect(router.getState().matches[0].error).toBe(boom);
     router.stop();
   });
+
+  it("does not replace an error after a failed retry marks the match invalid", async () => {
+    const boom = new Error("boom");
+    const loader = vi.fn((): string => {
+      throw boom;
+    });
+    const router = createRouter({
+      routes: [{ id: "page", path: "/page", component: () => "page", loader }],
+    });
+    await expect(router.navigate("page", undefined)).rejects.toBe(boom);
+    await expect(router.revalidate(undefined)).rejects.toBe(boom);
+    expect(router.getState().matches[0].invalid).toBe(true);
+    loader.mockImplementation(() => "fresh");
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("error");
+    expect(router.getState().matches[0]).toMatchObject({ status: "error", error: boom });
+    expect(router.getState().matches[0].data).not.toBe("fresh");
+    router.stop();
+  });
+
+  it("does not replace a successful page after revalidation fails", async () => {
+    const boom = new Error("boom");
+    const loader = vi.fn((): string => "ready");
+    const router = createRouter({
+      routes: [{ id: "page", path: "/page", component: () => "page", loader }],
+    });
+    await router.navigate("page", undefined);
+    loader.mockImplementation(() => {
+      throw boom;
+    });
+    await expect(router.revalidate(undefined)).rejects.toBe(boom);
+    expect(router.getState().matches[0].invalid).toBe(true);
+    loader.mockImplementation(() => "fresh");
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("error");
+    expect(router.getState().matches[0].data).not.toBe("fresh");
+    router.stop();
+  });
+
+  it("does not replace a notFound match after a failed retry", async () => {
+    const missing = notFound({ code: "missing" });
+    const loader = vi.fn((): string | RouteNotFound => missing);
+    const router = createRouter({
+      routes: [{ id: "page", path: "/page", component: () => "page", loader }],
+    });
+    await expect(router.navigate("page", undefined)).rejects.toBe(missing);
+    await expect(router.revalidate(undefined)).rejects.toBe(missing);
+    expect(router.getState().matches[0].invalid).toBe(true);
+    loader.mockImplementation(() => "fresh");
+    await router.preloadRoute("page", undefined);
+    expect(router.getState().status).toBe("notFound");
+    expect(router.getState().matches[0].data).not.toBe("fresh");
+    router.stop();
+  });
 });
