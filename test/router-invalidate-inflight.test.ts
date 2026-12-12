@@ -172,6 +172,9 @@ describe("invalidate during an in-flight load", () => {
             loads += 1;
             return loads === 1 ? gate.promise : "fresh";
           },
+          onLeave: () => {
+            events.push("leave");
+          },
           onEnter: () => {
             events.push("enter");
           },
@@ -184,6 +187,101 @@ describe("invalidate during an in-flight load", () => {
     gate.resolve("old");
     await Promise.all([navigation, refresh]);
     expect(events).toEqual(["enter"]);
+    expect(router.getState().matches[0]).toMatchObject({ data: "fresh" });
+    router.stop();
+  });
+
+  it.each(["revalidate", "invalidate"] as const)(
+    "does not leave the page that is still active when %s targets it",
+    async (method) => {
+      const componentGate = deferred<string>();
+      const loaderGate = deferred<string>();
+      const events: string[] = [];
+      let loads = 0;
+      const router = createRouter({
+        routes: [
+          {
+            id: "home",
+            path: "/home",
+            component: () => "home",
+            loader: () => {
+              loads += 1;
+              return loads === 1 ? "settled" : "fresh";
+            },
+            onLeave: () => {
+              events.push("leave");
+            },
+            onEnter: () => {
+              events.push("enter");
+            },
+          },
+          {
+            id: "other",
+            path: "/other",
+            component: () => componentGate.promise,
+            loader: () => loaderGate.promise,
+            onEnter: () => {
+              events.push("enter-other");
+            },
+          },
+        ],
+      });
+      await router.navigate("home", undefined);
+      const navigation = router.navigate("other", undefined);
+      await expect.poll(() => router.getState().pendingMatches[0]?.routeId).toBe("other");
+      expect(router.getState().matches[0]?.routeId).toBe("home");
+      const refresh =
+        method === "revalidate" ? router.revalidate(undefined, "home") : router.invalidate("home");
+      componentGate.resolve("other");
+      loaderGate.resolve("old");
+      await Promise.all([navigation, refresh]);
+      expect(events).toEqual(["enter"]);
+      expect(router.getState().matches[0]).toMatchObject({
+        routeId: "home",
+        data: "fresh",
+      });
+      router.stop();
+    },
+  );
+
+  it("runs enter when refresh starts during leave", async () => {
+    const leaveGate = deferred<void>();
+    const events: string[] = [];
+    let loads = 0;
+    const router = createRouter({
+      routes: [
+        {
+          id: "home",
+          path: "/home",
+          component: () => "home",
+          loader: () => "home",
+          onLeave: () => {
+            events.push("leave");
+            return leaveGate.promise;
+          },
+        },
+        {
+          id: "other",
+          path: "/other",
+          component: () => "other",
+          loader: () => {
+            loads += 1;
+            return loads === 1 ? "old" : "fresh";
+          },
+          onEnter: (_context, data) => {
+            events.push(`enter:${String(data)}`);
+          },
+        },
+      ],
+    });
+    await router.navigate("home", undefined);
+    const navigation = router.navigate("other", undefined);
+    await expect.poll(() => events).toEqual(["leave"]);
+    expect(router.getState().matches[0]?.routeId).toBe("other");
+    const refresh = router.revalidate(undefined);
+    leaveGate.resolve();
+    await Promise.all([navigation, refresh]);
+    expect(events).toEqual(["leave", "enter:fresh"]);
     expect(router.getState().matches[0]).toMatchObject({ data: "fresh" });
     router.stop();
   });

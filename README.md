@@ -218,7 +218,7 @@ await router.invalidate("chat"); // single route
 await router.revalidate(context); // force refetch of the active match
 ```
 
-`invalidate` and `revalidate` fetch again when a load for that match is already running. The older result does not mark the match fresh. Leave and enter still run when that refresh replaces the transition, including the first navigation and a previous page the cache has already dropped. An `invalidate()` with no route id still lets a navigation to a different match finish.
+`invalidate` and `revalidate` fetch again when a load for that match is already running. The older result does not mark the match fresh. Leave and enter still run when that refresh replaces the transition, including the first navigation and a previous page the cache has already dropped. The first navigation does not leave the page it is entering. Refreshing the page that is still showing does not run its leave and enter. Enter still runs once when refresh starts while leave is in progress. An `invalidate()` with no route id still lets a navigation to a different match finish.
 
 `preload*` populates the cache without making the route active. A settled active
 error or not-found match stays unchanged during preload; use navigation or
