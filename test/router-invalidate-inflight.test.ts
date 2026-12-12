@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import { createRouter } from "../src/index";
+import { deferred } from "./fixtures";
+
+describe("invalidate during an in-flight load", () => {
+  it.each(["revalidate", "invalidate"] as const)(
+    "%s during a background reload fetches again",
+    async (method) => {
+      const gate = deferred<string>();
+      let loads = 0;
+      const router = createRouter({
+        routes: [
+          {
+            id: "page",
+            path: "/page",
+            component: () => "page",
+            loader: () => {
+              loads += 1;
+              if (loads === 1) {
+                return "first";
+              }
+              if (loads === 2) {
+                return gate.promise;
+              }
+              return "fresh";
+            },
+          },
+          { id: "other", path: "/other", component: () => "other" },
+        ],
+      });
+      await router.navigate("page", undefined);
+      await router.navigate("other", undefined);
+      await router.navigate("page", undefined);
+      const refresh = method === "revalidate" ? router.revalidate(undefined) : router.invalidate();
+      gate.resolve("stale");
+      await refresh;
+      expect(loads).toBe(3);
+      expect(router.getState().matches[0]).toMatchObject({
+        routeId: "page",
+        status: "success",
+        data: "fresh",
+        invalid: false,
+      });
+      router.stop();
+    },
+  );
+
+  it("refetches a named route while its navigation is still pending", async () => {
+    const gate = deferred<string>();
+    let loads = 0;
+    const router = createRouter({
+      routes: [
+        { id: "home", path: "/home", component: () => "home", loader: () => "home" },
+        {
+          id: "other",
+          path: "/other",
+          component: () => "other",
+          staleTime: Infinity,
+          loader: () => {
+            loads += 1;
+            return loads === 1 ? gate.promise : "fresh";
+          },
+        },
+      ],
+    });
+    await router.navigate("home", undefined);
+    const navigation = router.navigate("other", undefined);
+    const refresh = router.invalidate("other");
+    gate.resolve("old");
+    await Promise.all([navigation, refresh]);
+    expect(loads).toBe(2);
+    expect(router.getState().matches[0]).toMatchObject({
+      routeId: "other",
+      status: "success",
+      data: "fresh",
+      invalid: false,
+    });
+    router.stop();
+  });
+
+  it("does not adopt a preload that started before invalidate", async () => {
+    const gate = deferred<string>();
+    let loads = 0;
+    const router = createRouter({
+      routes: [
+        { id: "home", path: "/home", component: () => "home", loader: () => "home" },
+        {
+          id: "other",
+          path: "/other",
+          component: () => "other",
+          loader: () => {
+            loads += 1;
+            return loads === 1 ? gate.promise : "fresh";
+          },
+        },
+      ],
+    });
+    await router.navigate("home", undefined);
+    const preload = router.preloadRoute("other", undefined);
+    await router.invalidate("other");
+    gate.resolve("old");
+    await preload;
+    await router.navigate("other", undefined);
+    expect(loads).toBe(2);
+    expect(router.getState().matches[0]).toMatchObject({
+      routeId: "other",
+      data: "fresh",
+      invalid: false,
+    });
+    router.stop();
+  });
+});

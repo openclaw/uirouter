@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Refetch when `invalidate` or `revalidate` arrives while a load is already running. A background reload, a pending navigation to that route, and a preload keep the older payload from being treated as fresh. Thanks @SebTardif.
+
 - Leave a settled active route unchanged during preload. A failed or missing page stays failed until navigation or revalidation retries it and updates the router status together with the match, including after a failed retry marks that match invalid. Thanks @SebTardif.
 
 ### CI

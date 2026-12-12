@@ -184,7 +184,13 @@ export function createRouter<
     writeHistory(location, navigationOptions.history);
 
     const ongoing = currentRun;
-    if (ongoing?.matchId === matchId && ongoing.promise && !ongoing.controller.signal.aborted) {
+    // Revalidate replaces a load that is already running. A plain navigation still shares it.
+    if (
+      !revalidating &&
+      ongoing?.matchId === matchId &&
+      ongoing.promise &&
+      !ongoing.controller.signal.aborted
+    ) {
       ongoing.location = location;
       matches.batch(() => {
         matches.updateMatch(matchId, (current) => ({ ...current, location }));
@@ -549,11 +555,25 @@ export function createRouter<
     preloadLocation,
     invalidate(routeId) {
       matches.invalidate(routeId);
+      if (!lastContext) {
+        return Promise.resolve();
+      }
       const active = matches.getActiveMatch();
+      const run = currentRun;
+      const runMatch =
+        run && !run.controller.signal.aborted ? matches.getMatch(run.matchId) : undefined;
+      // The named route can still be pending. Refetch that navigation.
+      if (routeId !== undefined && run && runMatch?.routeId === routeId) {
+        return navigate(
+          runMatch.routeId,
+          lastContext.value,
+          { history: "none", revalidate: true },
+          run.location,
+        );
+      }
       if (
         !active ||
         (routeId !== undefined && active.routeId !== routeId) ||
-        !lastContext ||
         (routeId === undefined && hasPendingNavigationToDifferentMatch(active.id))
       ) {
         return Promise.resolve();

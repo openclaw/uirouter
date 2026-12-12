@@ -35,6 +35,7 @@ export type MatchStore<TRouteId extends string, TModule, TData> = {
     matchId: string,
     listener: (match: RouteMatch<TRouteId, TModule, TData> | undefined) => void,
   ) => () => boolean;
+  invalidationCount: (matchId: string) => number;
 };
 
 export function matchIdForLocation(routeId: string, deps: string): string {
@@ -90,6 +91,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
   let transactionDepth = 0;
   let dirty = false;
   const changedMatchIds = new Set<string>();
+  const invalidationCounts = new Map<string, number>();
 
   const snapshot = (pool: Pool) => {
     const previous = snapshots.get(pool);
@@ -225,6 +227,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
         for (const pool of pools) {
           for (const [id, match] of pool) {
             if (routeId === undefined || match.routeId === routeId) {
+              invalidationCounts.set(id, (invalidationCounts.get(id) ?? 0) + 1);
               pool.set(id, {
                 ...match,
                 invalid: true,
@@ -242,6 +245,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
     clear() {
       try {
         batch(() => {
+          invalidationCounts.clear();
           for (const pool of pools) {
             for (const id of pool.keys()) {
               changedMatchIds.add(id);
@@ -277,6 +281,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
         listener(next);
       });
     },
+    invalidationCount: (matchId) => invalidationCounts.get(matchId) ?? 0,
     subscribeMatch(matchId, listener) {
       const current = matchListeners.get(matchId) ?? new Set();
       current.add(listener);
