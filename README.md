@@ -218,7 +218,9 @@ await router.invalidate("chat"); // single route
 await router.revalidate(context); // force refetch of the active match
 ```
 
-`preload*` populates the cache without making the route active. Navigating to
+`preload*` populates the cache without making the route active. A settled active
+error or not-found match stays unchanged during preload; use navigation or
+`revalidate` to retry it and update the router status with the match. Navigating to
 an in-flight preload shares its component and data loads. The router exposes
 the ready component on the active match while data is still pending. If a cached
 match is fresh on the next navigation, it's promoted instantly; otherwise the
