@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRouter } from "../src/index";
-import { deferred } from "./fixtures";
+import { createMatchStore, createRouteMatch } from "../src/matches";
+import { deferred, location } from "./fixtures";
 
 describe("invalidate during an in-flight load", () => {
   it.each(["revalidate", "invalidate"] as const)(
@@ -108,5 +109,69 @@ describe("invalidate during an in-flight load", () => {
       invalid: false,
     });
     router.stop();
+  });
+
+  it.each(["revalidate", "invalidate"] as const)(
+    "runs leave and enter when %s replaces a published transition",
+    async (method) => {
+      const gate = deferred<string>();
+      const events: string[] = [];
+      let loads = 0;
+      const router = createRouter({
+        routes: [
+          {
+            id: "home",
+            path: "/home",
+            component: () => "home",
+            loader: () => "home",
+            onLeave: () => {
+              events.push("leave");
+            },
+          },
+          {
+            id: "other",
+            path: "/other",
+            component: () => "other",
+            loader: () => {
+              loads += 1;
+              return loads === 1 ? gate.promise : "fresh";
+            },
+            onEnter: () => {
+              events.push("enter");
+            },
+          },
+        ],
+      });
+      await router.navigate("home", undefined);
+      const navigation = router.navigate("other", undefined);
+      await expect.poll(() => router.getState().matches[0]?.routeId).toBe("other");
+      const refresh =
+        method === "revalidate" ? router.revalidate(undefined) : router.invalidate("other");
+      gate.resolve("old");
+      await Promise.all([navigation, refresh]);
+      expect(events).toEqual(["leave", "enter"]);
+      expect(router.getState().matches[0]).toMatchObject({
+        routeId: "other",
+        data: "fresh",
+      });
+      router.stop();
+    },
+  );
+
+  it("drops an invalidation count when the match leaves the store", () => {
+    const store = createMatchStore<"page", string, string>();
+    const match = createRouteMatch<"page", string, string>(
+      "page",
+      location("/page"),
+      "one",
+      "preload",
+      new AbortController(),
+      true,
+    );
+    store.cacheMatch(match);
+    store.invalidate("page");
+    expect(store.invalidationCount(match.id)).toBe(1);
+    store.removeCached(match.id);
+    expect(store.invalidationCount(match.id)).toBe(0);
   });
 });

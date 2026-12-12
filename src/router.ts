@@ -25,6 +25,9 @@ type NavigationRun = {
   matchId: string;
   location: RouteLocation;
   promise?: Promise<void>;
+  // Route still owed onLeave when this run is replaced before its hooks.
+  leaveMatchId?: string;
+  hooksStarted?: boolean;
 };
 
 const DEFAULT_STALE_TIME = 0;
@@ -167,7 +170,7 @@ export function createRouter<
     const location = normalizeLocation(requestedLocation);
     const previous = matches.getActiveMatch();
     const deps = route.loaderDeps?.(context, location) ?? "";
-    const sameRoute = previous?.routeId === routeId;
+    let sameRoute = previous?.routeId === routeId;
     const matchId = matchIdForLocation(routeId, deps);
     const sameMatch = previous?.id === matchId;
     const revalidating = navigationOptions.revalidate === true;
@@ -210,6 +213,16 @@ export function createRouter<
       return;
     }
 
+    // The next page can already be visible while its first load is still running.
+    // Replacing that load still owes onLeave to the route this transition left.
+    const carriedLeaveId =
+      revalidating && ongoing?.leaveMatchId && !ongoing.hooksStarted
+        ? ongoing.leaveMatchId
+        : undefined;
+    if (carriedLeaveId !== undefined && matches.getMatch(carriedLeaveId)?.routeId !== routeId) {
+      sameRoute = false;
+    }
+
     currentRun?.controller.abort();
     const reusable = sameMatch ? previous : cached;
     const forceLoad = revalidating || Boolean(cached?.invalid);
@@ -238,7 +251,12 @@ export function createRouter<
           }
         : undefined;
     let targetPublished = Boolean(activatedCachedMatch);
-    const run: NavigationRun = { controller, matchId, location };
+    const run: NavigationRun = {
+      controller,
+      matchId,
+      location,
+      leaveMatchId: sameRoute ? undefined : (carriedLeaveId ?? previous?.id),
+    };
     currentRun = run;
     const hookOptions: RouteHookOptions = {
       signal: controller.signal,
@@ -389,8 +407,11 @@ export function createRouter<
 
       const lifecycleErrors: unknown[] = [];
       if (!sameRoute) {
+        run.hooksStarted = true;
+        const leaving =
+          (run.leaveMatchId ? matches.getMatch(run.leaveMatchId) : undefined) ?? currentActive;
         try {
-          await runHook(currentActive, "onLeave", context, {
+          await runHook(leaving, "onLeave", context, {
             ...hookOptions,
             revalidating: false,
           });

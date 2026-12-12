@@ -158,6 +158,12 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
     }
   };
 
+  const forgetInvalidationCount = (matchId: string | undefined) => {
+    if (matchId !== undefined && !pools.some((pool) => pool.has(matchId))) {
+      invalidationCounts.delete(matchId);
+    }
+  };
+
   const replaceMatch = (pool: Pool, previousId: string | undefined, next?: Match) => {
     if (previousId !== undefined && previousId !== next?.id && pool.delete(previousId)) {
       changedMatchIds.add(previousId);
@@ -174,6 +180,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
     }
     snapshots.delete(pool);
     notify(next?.id);
+    forgetInvalidationCount(previousId);
   };
 
   return {
