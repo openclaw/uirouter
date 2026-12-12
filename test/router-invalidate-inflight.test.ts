@@ -158,6 +158,77 @@ describe("invalidate during an in-flight load", () => {
     },
   );
 
+  it("runs enter when refresh replaces the first navigation", async () => {
+    const gate = deferred<string>();
+    const events: string[] = [];
+    let loads = 0;
+    const router = createRouter({
+      routes: [
+        {
+          id: "page",
+          path: "/page",
+          component: () => "page",
+          loader: () => {
+            loads += 1;
+            return loads === 1 ? gate.promise : "fresh";
+          },
+          onEnter: () => {
+            events.push("enter");
+          },
+        },
+      ],
+    });
+    const navigation = router.navigate("page", undefined);
+    await expect.poll(() => router.getState().matches[0]?.routeId).toBe("page");
+    const refresh = router.revalidate(undefined);
+    gate.resolve("old");
+    await Promise.all([navigation, refresh]);
+    expect(events).toEqual(["enter"]);
+    expect(router.getState().matches[0]).toMatchObject({ data: "fresh" });
+    router.stop();
+  });
+
+  it("runs leave after the previous match has already been discarded", async () => {
+    const gate = deferred<string>();
+    const events: string[] = [];
+    let loads = 0;
+    const router = createRouter({
+      gcTime: 0,
+      routes: [
+        {
+          id: "home",
+          path: "/home",
+          component: () => "home",
+          loader: () => "home-data",
+          onLeave: (_context, data) => {
+            events.push(`leave:${String(data)}`);
+          },
+        },
+        {
+          id: "other",
+          path: "/other",
+          component: () => "other",
+          loader: () => {
+            loads += 1;
+            return loads === 1 ? gate.promise : "fresh";
+          },
+          onEnter: (_context, data) => {
+            events.push(`enter:${String(data)}`);
+          },
+        },
+      ],
+    });
+    await router.navigate("home", undefined);
+    const navigation = router.navigate("other", undefined);
+    await expect.poll(() => router.getState().matches[0]?.routeId).toBe("other");
+    expect(router.getState().cachedMatches).toEqual([]);
+    const refresh = router.revalidate(undefined);
+    gate.resolve("old");
+    await Promise.all([navigation, refresh]);
+    expect(events).toEqual(["leave:home-data", "enter:fresh"]);
+    router.stop();
+  });
+
   it("drops an invalidation count when the match leaves the store", () => {
     const store = createMatchStore<"page", string, string>();
     const match = createRouteMatch<"page", string, string>(

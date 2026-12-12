@@ -20,16 +20,6 @@ import {
   type RouterOptions,
 } from "./types";
 
-type NavigationRun = {
-  controller: AbortController;
-  matchId: string;
-  location: RouteLocation;
-  promise?: Promise<void>;
-  // Route still owed onLeave when this run is replaced before its hooks.
-  leaveMatchId?: string;
-  hooksStarted?: boolean;
-};
-
 const DEFAULT_STALE_TIME = 0;
 const DEFAULT_STALE_RELOAD_MODE = "background" as const;
 const DEFAULT_PRELOAD_STALE_TIME = 30_000;
@@ -96,6 +86,18 @@ export function createRouter<
     },
     matches,
   );
+  // The run keeps the leaving match. Cache expiry must not drop its onLeave,
+  // and the first navigation still owes onEnter when it had no predecessor.
+  type NavigationRun = {
+    controller: AbortController;
+    matchId: string;
+    location: RouteLocation;
+    promise?: Promise<void>;
+    needsHooks?: boolean;
+    hooksStarted?: boolean;
+    leaveMatch?: RouteMatch<TRouteId, TModule, TData>;
+  };
+
   let history: RouterHistory | undefined;
   let basePath = "";
   let stopHistory: (() => void) | undefined;
@@ -115,6 +117,10 @@ export function createRouter<
     currentRun?.controller.abort();
     currentRun = null;
   };
+
+  const copyLeaveMatch = (
+    match: RouteMatch<TRouteId, TModule, TData> | undefined,
+  ): RouteMatch<TRouteId, TModule, TData> | undefined => (match ? { ...match } : undefined);
 
   const runHook = async (
     match: RouteMatch<TRouteId, TModule, TData> | undefined,
@@ -214,12 +220,10 @@ export function createRouter<
     }
 
     // The next page can already be visible while its first load is still running.
-    // Replacing that load still owes onLeave to the route this transition left.
-    const carriedLeaveId =
-      revalidating && ongoing?.leaveMatchId && !ongoing.hooksStarted
-        ? ongoing.leaveMatchId
-        : undefined;
-    if (carriedLeaveId !== undefined && matches.getMatch(carriedLeaveId)?.routeId !== routeId) {
+    // Replacing that load still owes the original transition's hooks.
+    const carried =
+      revalidating && ongoing?.needsHooks && !ongoing.hooksStarted ? ongoing : undefined;
+    if (carried) {
       sameRoute = false;
     }
 
@@ -255,7 +259,8 @@ export function createRouter<
       controller,
       matchId,
       location,
-      leaveMatchId: sameRoute ? undefined : (carriedLeaveId ?? previous?.id),
+      needsHooks: !sameRoute,
+      leaveMatch: sameRoute ? undefined : (carried?.leaveMatch ?? copyLeaveMatch(previous)),
     };
     currentRun = run;
     const hookOptions: RouteHookOptions = {
@@ -408,10 +413,8 @@ export function createRouter<
       const lifecycleErrors: unknown[] = [];
       if (!sameRoute) {
         run.hooksStarted = true;
-        const leaving =
-          (run.leaveMatchId ? matches.getMatch(run.leaveMatchId) : undefined) ?? currentActive;
         try {
-          await runHook(leaving, "onLeave", context, {
+          await runHook(run.leaveMatch, "onLeave", context, {
             ...hookOptions,
             revalidating: false,
           });
