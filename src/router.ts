@@ -20,13 +20,6 @@ import {
   type RouterOptions,
 } from "./types";
 
-type NavigationRun = {
-  controller: AbortController;
-  matchId: string;
-  location: RouteLocation;
-  promise?: Promise<void>;
-};
-
 const DEFAULT_STALE_TIME = 0;
 const DEFAULT_STALE_RELOAD_MODE = "background" as const;
 const DEFAULT_PRELOAD_STALE_TIME = 30_000;
@@ -93,6 +86,19 @@ export function createRouter<
     },
     matches,
   );
+  // The run keeps the leaving match. Cache expiry must not drop its onLeave,
+  // and the first navigation still owes onEnter when it had no predecessor.
+  type NavigationRun = {
+    controller: AbortController;
+    matchId: string;
+    location: RouteLocation;
+    promise?: Promise<void>;
+    needsHooks?: boolean;
+    hooksStarted?: boolean;
+    enterStarted?: boolean;
+    leaveMatch?: RouteMatch<TRouteId, TModule, TData>;
+  };
+
   let history: RouterHistory | undefined;
   let basePath = "";
   let stopHistory: (() => void) | undefined;
@@ -112,6 +118,10 @@ export function createRouter<
     currentRun?.controller.abort();
     currentRun = null;
   };
+
+  const copyLeaveMatch = (
+    match: RouteMatch<TRouteId, TModule, TData> | undefined,
+  ): RouteMatch<TRouteId, TModule, TData> | undefined => (match ? { ...match } : undefined);
 
   const runHook = async (
     match: RouteMatch<TRouteId, TModule, TData> | undefined,
@@ -184,7 +194,13 @@ export function createRouter<
     writeHistory(location, navigationOptions.history);
 
     const ongoing = currentRun;
-    if (ongoing?.matchId === matchId && ongoing.promise && !ongoing.controller.signal.aborted) {
+    // Revalidate replaces a load that is already running. A plain navigation still shares it.
+    if (
+      !revalidating &&
+      ongoing?.matchId === matchId &&
+      ongoing.promise &&
+      !ongoing.controller.signal.aborted
+    ) {
       ongoing.location = location;
       matches.batch(() => {
         matches.updateMatch(matchId, (current) => ({ ...current, location }));
@@ -203,6 +219,15 @@ export function createRouter<
       });
       return;
     }
+
+    // Only the destination that still owes hooks inherits them. A refresh of the
+    // page that never left stays a same-route load. Leave that already started
+    // is not replayed; enter still is. An absent predecessor stays absent.
+    const carried =
+      revalidating && ongoing?.needsHooks && !ongoing.enterStarted && ongoing.matchId === matchId
+        ? ongoing
+        : undefined;
+    const leaveAlreadyStarted = Boolean(carried?.hooksStarted);
 
     currentRun?.controller.abort();
     const reusable = sameMatch ? previous : cached;
@@ -232,7 +257,20 @@ export function createRouter<
           }
         : undefined;
     let targetPublished = Boolean(activatedCachedMatch);
-    const run: NavigationRun = { controller, matchId, location };
+    const run: NavigationRun = {
+      controller,
+      matchId,
+      location,
+      needsHooks: Boolean(carried) || !sameRoute,
+      hooksStarted: leaveAlreadyStarted,
+      leaveMatch: leaveAlreadyStarted
+        ? undefined
+        : carried
+          ? carried.leaveMatch
+          : sameRoute
+            ? undefined
+            : copyLeaveMatch(previous),
+    };
     currentRun = run;
     const hookOptions: RouteHookOptions = {
       signal: controller.signal,
@@ -382,15 +420,19 @@ export function createRouter<
       });
 
       const lifecycleErrors: unknown[] = [];
-      if (!sameRoute) {
-        try {
-          await runHook(currentActive, "onLeave", context, {
-            ...hookOptions,
-            revalidating: false,
-          });
-        } catch (error) {
-          lifecycleErrors.push(error);
+      if (run.needsHooks) {
+        if (!run.hooksStarted) {
+          run.hooksStarted = true;
+          try {
+            await runHook(run.leaveMatch, "onLeave", context, {
+              ...hookOptions,
+              revalidating: false,
+            });
+          } catch (error) {
+            lifecycleErrors.push(error);
+          }
         }
+        run.enterStarted = true;
         try {
           await runHook(resolvedMatch, "onEnter", context, hookOptions);
         } catch (error) {
@@ -549,11 +591,25 @@ export function createRouter<
     preloadLocation,
     invalidate(routeId) {
       matches.invalidate(routeId);
+      if (!lastContext) {
+        return Promise.resolve();
+      }
       const active = matches.getActiveMatch();
+      const run = currentRun;
+      const runMatch =
+        run && !run.controller.signal.aborted ? matches.getMatch(run.matchId) : undefined;
+      // The named route can still be pending. Refetch that navigation.
+      if (routeId !== undefined && run && runMatch?.routeId === routeId) {
+        return navigate(
+          runMatch.routeId,
+          lastContext.value,
+          { history: "none", revalidate: true },
+          run.location,
+        );
+      }
       if (
         !active ||
         (routeId !== undefined && active.routeId !== routeId) ||
-        !lastContext ||
         (routeId === undefined && hasPendingNavigationToDifferentMatch(active.id))
       ) {
         return Promise.resolve();
