@@ -71,8 +71,13 @@ subscriptions, abort controllers, and in-flight work.
   behavior that is not a public package contract.
 - Do not add app-specific flags, page-specific router behavior, rendering
   decisions, or unsupported feature claims.
-- Comments should explain non-obvious lifecycle, cleanup, cache, cancellation,
-  or stale-result invariants. Do not narrate syntax.
+- Express lifecycle, cleanup, cache, cancellation, and stale-result invariants
+  in code, types, and tests. The [preload cancellation tests](test/router-preload-cancellation.test.ts)
+  check that a preload and navigation share a signal and that `stop()` aborts it.
+- Omit explanatory source comments and prose-only JSDoc. Preserve legal and
+  third-party notices, machine-consumed directives and required type tags, and
+  comments required by a verified external contract. Preserve generated and
+  vendored code, runtime strings, docstrings, and fixtures.
 
 ## Commands
 
