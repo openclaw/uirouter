@@ -168,6 +168,8 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
     }
     const current = matchStore.getMatch(match.id) ?? match;
     const fetchCount = current.fetchCount + 1;
+    // A later invalidate must survive this result. This is the generation at fetch start.
+    const invalidationCount = matchStore.invalidationCount(current.id);
     matchStore.updateMatch(match.id, (next) => ({
       ...next,
       isFetching: "loader",
@@ -199,6 +201,8 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
         if (!isCurrentFetch(current.id)) {
           return { data: dataResult.data, module };
         }
+        const invalidatedDuringFetch =
+          matchStore.invalidationCount(current.id) !== invalidationCount;
         matchStore.updateMatch(current.id, (next) => ({
           ...next,
           data: dataResult.data,
@@ -206,7 +210,7 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
           status: "success",
           isFetching: false,
           error: undefined,
-          invalid: false,
+          invalid: invalidatedDuringFetch,
           preload: hookOptions.cause === "preload",
           updatedAt: dataResult.updatedAt,
         }));
