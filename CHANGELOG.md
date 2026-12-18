@@ -8,6 +8,8 @@
 
 ### CI
 
+- Use Node 26.15.1 for the Ubuntu Node 26 check and recommend it for development. Package runtime requirements are unchanged.
+
 - Refresh oxfmt, oxlint, tsdown, Vite, and CodeQL within the two-day dependency cooldown. Thanks @dependabot[bot].
 
 - Refresh Node types, formatter, lint, bundler, Vite, and Node setup action dependencies while preserving the two-day cooldown, runtime requirements, and zero runtime dependencies. Thanks @dependabot[bot].

@@ -16,7 +16,7 @@ Report security issues privately as described in [SECURITY.md](SECURITY.md).
 Use the Node.js and pnpm versions declared by the repository.
 Dependency engine checks are enforced through `engineStrict` in
 `pnpm-workspace.yaml`; pnpm 11 does not read this setting from `.npmrc`.
-Use patched Node 22.23.4+, 24.22.1+, or 26.12.1+ for development. CI checks
+Use patched Node 22.23.4+, 24.22.1+, or 26.15.1+ for development. CI checks
 all three versions on Ubuntu. On macOS and Windows it checks Node 24 on pull
 requests and Node 22 on pushes to main. New pushes supersede earlier runs on
 the same branch. Manual CI runs independently and covers all seven pairs.
