@@ -50,11 +50,11 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "@typescript/native": "npm:typescript@^7.0.2",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.94.0",
-    "oxlint-tsgolint": "^7.0.2007",
-    "tsdown": "^0.23.7",
+    "oxlint-tsgolint": "^7.1.2000",
+    "tsdown": "^0.23.11",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
@@ -62,5 +62,5 @@
   "engines": {
     "node": "^22.18.0 || >=24.11.0"
   },
-  "packageManager": "pnpm@11.28.12"
+  "packageManager": "pnpm@12.30.1"
 }
