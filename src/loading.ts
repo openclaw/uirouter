@@ -8,11 +8,6 @@ import {
   type RouteStaleReloadMode,
 } from "./types";
 
-export type RouteLoadResult<TModule, TData> = {
-  data: TData | undefined;
-  module: TModule;
-};
-
 type RouteDataResult<TData> = {
   data: TData | undefined;
   updatedAt: number;
@@ -26,7 +21,6 @@ type RouteLoadingOptions = {
   gcTime: number;
 };
 
-// Host timers coerce delays outside signed 32-bit to 1ms.
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export function createRouteLoading<TRouteId extends string, TLoadContext, TModule, TData>(
@@ -41,7 +35,7 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
     {
       signal: AbortSignal;
       module: Promise<TModule>;
-      promise: Promise<RouteLoadResult<TModule, TData>>;
+      promise: Promise<void>;
     }
   >();
   const gcTimers = new Map<string, ReturnType<typeof globalThis.setTimeout>>();
@@ -75,14 +69,13 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
       matchStore.removeCached(match.id);
       return;
     }
-    const delay = remaining > MAX_TIMEOUT_MS ? MAX_TIMEOUT_MS : remaining;
+    const delay = Math.min(remaining, MAX_TIMEOUT_MS);
     const timer = globalThis.setTimeout(() => {
       if (gcTimers.get(match.id) !== timer) {
         return;
       }
       gcTimers.delete(match.id);
       const current = matchStore.getCachedMatch(match.id);
-      // A refresh still owns this match. Its result will schedule the next expiry.
       if (!current || current.isFetching) {
         return;
       }
@@ -99,14 +92,13 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
   const loadModule = async (route: Route, match: Match, signal: AbortSignal): Promise<TModule> => {
     signal.throwIfAborted();
     if (match.module !== undefined) {
-      return Promise.resolve(match.module);
+      return match.module;
     }
     const cached = moduleCache.get(route.id);
     if (cached) {
       return cached;
     }
     const loaded = Promise.resolve(route.component());
-    // The factory can stop the router and start a replacement import before it returns.
     if (signal.aborted) {
       return loaded;
     }
@@ -132,18 +124,13 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
         ...next,
         preload: hookOptions.cause === "preload",
       }));
-      return Promise.resolve({ data: current.data, updatedAt: current.updatedAt });
+      return { data: current.data, updatedAt: current.updatedAt };
     }
-    const loaded = route.loader?.(context, {
-      ...hookOptions,
-      deps: current.deps,
-    });
-    return Promise.resolve(loaded).then((data) => {
-      if (isRouteNotFound(data) || isRouteRedirect(data)) {
-        throw data;
-      }
-      return { data, updatedAt: Date.now() };
-    });
+    const data = await route.loader?.(context, { ...hookOptions, deps: current.deps });
+    if (isRouteNotFound(data) || isRouteRedirect(data)) {
+      throw data;
+    }
+    return { data, updatedAt: Date.now() };
   };
 
   const loadRoute = async (
@@ -153,31 +140,27 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
     hookOptions: RouteHookOptions,
     force: boolean,
     onComponentLoaded?: (module: TModule) => void,
-  ): Promise<RouteLoadResult<TModule, TData>> => {
+  ): Promise<void> => {
     const existing = inFlight.get(match.id);
     if (existing && !existing.signal.aborted && !force) {
       if (onComponentLoaded) {
-        // A joined navigation can show the preload's component while its data is pending.
-        const [result] = await Promise.all([
-          existing.promise,
-          existing.module.then(onComponentLoaded),
-        ]);
-        return result;
+        await Promise.all([existing.promise, existing.module.then(onComponentLoaded)]);
+      } else {
+        await existing.promise;
       }
-      return existing.promise;
+      return;
     }
     const current = matchStore.getMatch(match.id) ?? match;
     const fetchCount = current.fetchCount + 1;
+    const invalidationCount = matchStore.invalidationCount(current.id);
     matchStore.updateMatch(match.id, (next) => ({
       ...next,
       isFetching: "loader",
       fetchCount,
     }));
-    // A subscriber can stop the router while observing the fetch above.
     hookOptions.signal.throwIfAborted();
-    // A new match after stop() starts again at fetchCount 1, so identity is the signal.
-    const isCurrentFetch = (matchId: string) => {
-      const stored = matchStore.getMatch(matchId);
+    const isCurrentFetch = () => {
+      const stored = matchStore.getMatch(match.id);
       return (
         stored !== undefined &&
         stored.fetchCount === fetchCount &&
@@ -188,7 +171,7 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
     const dataPromise = loadData(current, route, context, hookOptions, force);
     const modulePromise = loadModule(route, current, hookOptions.signal);
     const visibleModulePromise = modulePromise.then((module) => {
-      if (isCurrentFetch(current.id)) {
+      if (isCurrentFetch()) {
         matchStore.updateMatch(current.id, (next) => ({ ...next, module }));
         onComponentLoaded?.(module);
       }
@@ -196,9 +179,11 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
     });
     const promise = Promise.all([dataPromise, visibleModulePromise]).then(
       ([dataResult, module]) => {
-        if (!isCurrentFetch(current.id)) {
-          return { data: dataResult.data, module };
+        if (!isCurrentFetch()) {
+          return;
         }
+        const invalidatedDuringFetch =
+          matchStore.invalidationCount(current.id) !== invalidationCount;
         matchStore.updateMatch(current.id, (next) => ({
           ...next,
           data: dataResult.data,
@@ -206,7 +191,7 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
           status: "success",
           isFetching: false,
           error: undefined,
-          invalid: false,
+          invalid: invalidatedDuringFetch,
           preload: hookOptions.cause === "preload",
           updatedAt: dataResult.updatedAt,
         }));
@@ -214,16 +199,15 @@ export function createRouteLoading<TRouteId extends string, TLoadContext, TModul
         if (resolved) {
           scheduleGc(resolved, route);
         }
-        return { data: dataResult.data, module };
       },
     );
-    if (isCurrentFetch(match.id)) {
+    if (isCurrentFetch()) {
       inFlight.set(match.id, { signal: hookOptions.signal, module: visibleModulePromise, promise });
     }
     try {
-      return await promise;
+      await promise;
     } catch (error) {
-      if (isCurrentFetch(match.id)) {
+      if (isCurrentFetch()) {
         matchStore.updateMatch(match.id, (next) => ({
           ...next,
           status: "error",

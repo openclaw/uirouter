@@ -1,4 +1,4 @@
-import { createRouteLoading, type RouteLoadResult } from "./loading";
+import { createRouteLoading } from "./loading";
 import {
   compileRoutes,
   createMatchStore,
@@ -19,13 +19,6 @@ import {
   type RouterNavigationOptions,
   type RouterOptions,
 } from "./types";
-
-type NavigationRun = {
-  controller: AbortController;
-  matchId: string;
-  location: RouteLocation;
-  promise?: Promise<void>;
-};
 
 const DEFAULT_STALE_TIME = 0;
 const DEFAULT_STALE_RELOAD_MODE = "background" as const;
@@ -64,15 +57,6 @@ function beginRedirectFollow(
   return { hops, seen };
 }
 
-function inFlightAbortController<TRouteId extends string, TModule, TData>(
-  match: RouteMatch<TRouteId, TModule, TData> | undefined,
-): AbortController | undefined {
-  if (!match?.isFetching || match.abortController.signal.aborted) {
-    return undefined;
-  }
-  return match.abortController;
-}
-
 export function createRouter<
   TRouteId extends string,
   TLoadContext = unknown,
@@ -93,6 +77,25 @@ export function createRouter<
     },
     matches,
   );
+  type Match = RouteMatch<TRouteId, TModule, TData>;
+  type Transition = {
+    from?: Match;
+    leaving?: { controller: AbortController; owner: NavigationRun };
+    failure?: { error: unknown };
+  };
+  type NavigationRun = {
+    controller: AbortController;
+    routeId: TRouteId;
+    matchId: string;
+    location: RouteLocation;
+    promise?: Promise<void>;
+    follow?: (replacement: Promise<void>) => void;
+    transition?: Transition;
+    finishAfterLeave?: () => Promise<void>;
+    entering?: boolean;
+    refreshAfterEnter?: { context: TLoadContext };
+  };
+
   let history: RouterHistory | undefined;
   let basePath = "";
   let stopHistory: (() => void) | undefined;
@@ -108,13 +111,26 @@ export function createRouter<
     }
   };
 
-  const cancelCurrentRun = () => {
-    currentRun?.controller.abort();
+  const cancelCurrentRun = (continuing?: Transition) => {
+    const cancelled = currentRun;
     currentRun = null;
+    if (cancelled?.transition !== continuing) {
+      cancelled?.transition?.leaving?.controller.abort();
+    }
+    cancelled?.controller.abort();
+  };
+
+  const trackCompletion = (run: NavigationRun, execute: () => Promise<void>) => {
+    const completion = new Promise<void>((resolve, reject) => {
+      run.follow = resolve;
+      execute().then(resolve, reject);
+    });
+    run.promise = completion;
+    return completion;
   };
 
   const runHook = async (
-    match: RouteMatch<TRouteId, TModule, TData> | undefined,
+    match: Match | undefined,
     hook: "onEnter" | "onLeave",
     context: TLoadContext,
     hookOptions: RouteHookOptions,
@@ -130,17 +146,14 @@ export function createRouter<
     });
   };
 
-  const cacheStoredMatch = (candidate: RouteMatch<TRouteId, TModule, TData> | undefined): void => {
+  const cacheStoredMatch = (candidate: Match | undefined): void => {
     if (!candidate) {
       return;
     }
-    // Invalidation can replace the active match while a destination loads.
-    // Cache the store's latest state, never the navigation's earlier snapshot.
     const current = matches.getMatch(candidate.id);
     if (current?.status !== "success") {
       return;
     }
-    // A superseded revalidation can leave usable data behind, but its signal is spent.
     const cached = current.abortController.signal.aborted
       ? { ...current, abortController: new AbortController(), isFetching: false as const }
       : current;
@@ -164,37 +177,48 @@ export function createRouter<
     }
 
     lastContext = { value: context };
+    const revalidating = navigationOptions.revalidate === true;
     const location = normalizeLocation(requestedLocation);
     const previous = matches.getActiveMatch();
     const deps = route.loaderDeps?.(context, location) ?? "";
     const sameRoute = previous?.routeId === routeId;
     const matchId = matchIdForLocation(routeId, deps);
     const sameMatch = previous?.id === matchId;
-    const revalidating = navigationOptions.revalidate === true;
     const cached = matches.getCachedMatch(matchId);
     const cachedReady =
       !sameMatch && cached?.status === "success" && cached.module !== undefined && !cached.invalid;
     const cachedFresh =
       !revalidating && cachedReady && loading.isFresh(cached, route, "navigation");
     const backgroundReload =
-      sameMatch && revalidating && previous?.status === "success" && previous.module !== undefined
-        ? true
-        : cachedReady && !cachedFresh && loading.shouldReloadInBackground(route);
+      (sameMatch &&
+        revalidating &&
+        previous.status === "success" &&
+        previous.module !== undefined) ||
+      (cachedReady && !cachedFresh && loading.shouldReloadInBackground(route));
 
     writeHistory(location, navigationOptions.history);
 
     const ongoing = currentRun;
-    if (ongoing?.matchId === matchId && ongoing.promise && !ongoing.controller.signal.aborted) {
+    if (
+      !redirectFollow &&
+      ongoing?.matchId === matchId &&
+      (!revalidating || ongoing.entering) &&
+      ongoing.promise &&
+      !ongoing.controller.signal.aborted
+    ) {
+      if (revalidating || ongoing.refreshAfterEnter) {
+        ongoing.refreshAfterEnter = { context };
+      }
       ongoing.location = location;
       matches.batch(() => {
         matches.updateMatch(matchId, (current) => ({ ...current, location }));
         matches.setLocation(location);
       });
-      await ongoing.promise;
+      await (ongoing.transition?.leaving?.owner.promise ?? ongoing.promise);
       return;
     }
 
-    if (sameMatch && previous?.status === "success" && !previous.invalid && !revalidating) {
+    if (sameMatch && previous.status === "success" && !previous.invalid && !revalidating) {
       cancelCurrentRun();
       matches.batch(() => {
         matches.updateMatch(previous.id, (current) => ({ ...current, location }));
@@ -205,16 +229,29 @@ export function createRouter<
       return;
     }
 
-    currentRun?.controller.abort();
+    let transition: Transition | undefined;
+    if (redirectFollow && ongoing?.transition) {
+      if (ongoing.transition.from?.routeId !== routeId) {
+        transition = ongoing.transition;
+      }
+    } else if (revalidating && ongoing?.routeId === routeId) {
+      transition = ongoing.transition;
+    } else if (!sameRoute) {
+      transition = { from: previous };
+    }
+    cancelCurrentRun(transition);
     const reusable = sameMatch ? previous : cached;
     const forceLoad = revalidating || Boolean(cached?.invalid);
     if (forceLoad && reusable?.isFetching) {
       reusable.abortController.abort();
     }
-    const sharedController = inFlightAbortController(reusable);
+    const sharedController =
+      reusable?.isFetching && !reusable.abortController.signal.aborted
+        ? reusable.abortController
+        : undefined;
     const controller = sharedController ?? new AbortController();
     const cause: RouteLoadCause = revalidating ? "revalidate" : "navigation";
-    const match: RouteMatch<TRouteId, TModule, TData> = reusable
+    const match: Match = reusable
       ? {
           ...reusable,
           location,
@@ -233,7 +270,13 @@ export function createRouter<
           }
         : undefined;
     let targetPublished = Boolean(activatedCachedMatch);
-    const run: NavigationRun = { controller, matchId, location };
+    const run: NavigationRun = {
+      controller,
+      routeId,
+      matchId,
+      location,
+      transition,
+    };
     currentRun = run;
     const hookOptions: RouteHookOptions = {
       signal: controller.signal,
@@ -244,55 +287,47 @@ export function createRouter<
       cause,
     };
 
-    if (activatedCachedMatch) {
-      matches.batch(() => {
-        cacheStoredMatch(previous);
-        matches.setActive(activatedCachedMatch);
-        matches.setPending();
-        matches.setLocation(location, location);
-        matches.setStatus("success");
-      });
-    } else {
-      matches.batch(() => {
-        if (sameMatch) {
-          matches.updateMatch(match.id, () => match);
-        } else {
-          matches.setPending(match);
-        }
-        matches.setLocation(location);
-        matches.setStatus(backgroundReload ? "success" : "loading");
-      });
-    }
-    if (!hookOptions.shouldRun()) {
-      return;
-    }
+    const execute = async () => {
+      if (activatedCachedMatch) {
+        matches.batch(() => {
+          cacheStoredMatch(previous);
+          matches.setActive(activatedCachedMatch);
+          matches.setPending();
+          matches.setLocation(location, location);
+          matches.setStatus("success");
+        });
+      } else {
+        matches.batch(() => {
+          if (sameMatch) {
+            matches.updateMatch(match.id, () => match);
+          } else {
+            matches.setPending(match);
+          }
+          matches.setLocation(location);
+          matches.setStatus(backgroundReload ? "success" : "loading");
+        });
+      }
+      if (!hookOptions.shouldRun()) {
+        return;
+      }
 
-    const navigation = (async () => {
-      let result: RouteLoadResult<TModule, TData>;
       try {
-        result = await loading.loadRoute(
-          match,
-          route,
-          context,
-          hookOptions,
-          forceLoad,
-          (module) => {
-            if (!hookOptions.shouldRun() || matches.getActiveMatch()?.id === match.id) {
-              return;
-            }
-            const loadedMatch = matches.getMatch(match.id);
-            if (!loadedMatch) {
-              return;
-            }
-            targetPublished = true;
-            matches.batch(() => {
-              cacheStoredMatch(previous);
-              matches.setActive({ ...loadedMatch, module });
-              matches.setPending();
-              matches.setLocation(run.location, run.location);
-            });
-          },
-        );
+        await loading.loadRoute(match, route, context, hookOptions, forceLoad, (module) => {
+          if (!hookOptions.shouldRun() || matches.getActiveMatch()?.id === match.id) {
+            return;
+          }
+          const loadedMatch = matches.getMatch(match.id);
+          if (!loadedMatch) {
+            return;
+          }
+          targetPublished = true;
+          matches.batch(() => {
+            cacheStoredMatch(previous);
+            matches.setActive({ ...loadedMatch, module });
+            matches.setPending();
+            matches.setLocation(run.location, run.location);
+          });
+        });
       } catch (error) {
         if (!hookOptions.shouldRun()) {
           return;
@@ -319,7 +354,6 @@ export function createRouter<
             if (!hookOptions.shouldRun()) {
               return;
             }
-            currentRun = null;
             await handleLocation(error.location, context, false, "replace", follow);
             return;
           }
@@ -327,10 +361,9 @@ export function createRouter<
         const status = isRouteNotFound(failure) ? "notFound" : "error";
         const failedMatch = matches.getMatch(match.id);
         if (failedMatch) {
-          const currentActive = targetPublished ? previous : matches.getActiveMatch();
           matches.batch(() => {
             if (!targetPublished && !sameMatch) {
-              cacheStoredMatch(currentActive);
+              cacheStoredMatch(previous);
             }
             matches.updateMatch(match.id, (current) => ({
               ...current,
@@ -351,6 +384,11 @@ export function createRouter<
         }
         if (hookOptions.shouldRun()) {
           currentRun = null;
+          const leave = transition?.leaving;
+          if (leave && run.promise) {
+            leave.owner.follow?.(run.promise);
+            leave.controller.abort();
+          }
         }
         throw failure;
       }
@@ -358,23 +396,14 @@ export function createRouter<
         return;
       }
 
-      const resolvedMatch = {
-        ...(matches.getMatch(match.id) ?? {
-          ...match,
-          data: result.data,
-          module: result.module,
-          status: "success" as const,
-          isFetching: false as const,
-          error: undefined,
-          invalid: false,
-          updatedAt: Date.now(),
-        }),
-        preload: false,
-      };
-      const currentActive = targetPublished ? previous : matches.getActiveMatch();
+      const loaded = matches.getMatch(match.id);
+      if (!loaded) {
+        return;
+      }
+      const resolvedMatch = { ...loaded, preload: false };
       matches.batch(() => {
         if (!targetPublished && !sameMatch) {
-          cacheStoredMatch(currentActive);
+          cacheStoredMatch(previous);
         }
         matches.setActive(resolvedMatch);
         matches.setPending();
@@ -382,45 +411,86 @@ export function createRouter<
         matches.setStatus("success");
       });
 
-      const lifecycleErrors: unknown[] = [];
-      if (!sameRoute) {
-        try {
-          await runHook(currentActive, "onLeave", context, {
-            ...hookOptions,
-            revalidating: false,
-          });
-        } catch (error) {
-          lifecycleErrors.push(error);
-        }
-        try {
-          await runHook(resolvedMatch, "onEnter", context, hookOptions);
-        } catch (error) {
-          lifecycleErrors.push(error);
-        }
-      }
       if (!hookOptions.shouldRun()) {
         return;
       }
-      if (lifecycleErrors.length > 0) {
-        const error = lifecycleErrors[0];
-        matches.batch(() => {
-          matches.updateMatch(resolvedMatch.id, (current) => ({
-            ...current,
-            status: "error",
-            error,
-          }));
-          matches.setStatus("error");
-        });
-        if (hookOptions.shouldRun()) {
-          currentRun = null;
+      const finish = async () => {
+        if (transition) {
+          run.transition = undefined;
+          run.entering = true;
+          try {
+            await runHook(resolvedMatch, "onEnter", context, hookOptions);
+          } catch (error) {
+            transition.failure ??= { error };
+          }
         }
-        throw error;
-      }
-      if (hookOptions.shouldRun()) {
+        if (!hookOptions.shouldRun()) {
+          return;
+        }
+        if (transition?.failure) {
+          const { error } = transition.failure;
+          matches.batch(() => {
+            matches.updateMatch(resolvedMatch.id, (current) => ({
+              ...current,
+              status: "error",
+              error,
+            }));
+            matches.setStatus("error");
+          });
+          if (hookOptions.shouldRun()) {
+            currentRun = null;
+          }
+          throw error;
+        }
         currentRun = null;
+        if (run.refreshAfterEnter) {
+          await navigate(
+            routeId,
+            run.refreshAfterEnter.context,
+            { revalidate: true },
+            run.location,
+          );
+        }
+      };
+
+      if (transition?.leaving) {
+        run.finishAfterLeave = finish;
+        return;
       }
-    })();
-    run.promise = navigation;
+      if (transition?.from) {
+        const from = transition.from;
+        transition.from = undefined;
+        const leave = new AbortController();
+        transition.leaving = { controller: leave, owner: run };
+        try {
+          await runHook(from, "onLeave", context, {
+            ...hookOptions,
+            revalidating: false,
+            signal: leave.signal,
+            shouldRun: () => currentRun?.transition === transition && !leave.signal.aborted,
+          });
+        } catch (error) {
+          if (!leave.signal.aborted) {
+            transition.failure = { error };
+          }
+        }
+        transition.leaving = undefined;
+        if (currentRun !== run) {
+          if (currentRun?.transition === transition) {
+            const replacement = currentRun;
+            await (replacement.finishAfterLeave
+              ? trackCompletion(replacement, replacement.finishAfterLeave)
+              : replacement.promise);
+          }
+          return;
+        }
+      }
+      await finish();
+    };
+    const navigation = trackCompletion(run, execute);
+    if (revalidating && ongoing?.routeId === routeId && ongoing !== transition?.leaving?.owner) {
+      ongoing.follow?.(navigation);
+    }
     if (backgroundReload && !revalidating) {
       void navigation.catch(() => undefined);
       return;
@@ -473,13 +543,12 @@ export function createRouter<
     const deps = route.loaderDeps?.(context, location) ?? "";
     const matchId = matchIdForLocation(routeId, deps);
     const existing = matches.getMatch(matchId);
-    const cached = matches.getCachedMatch(matchId);
     const active = matches.getActiveMatch();
-    const settledFailure =
+    if (
       active?.id === matchId &&
-      (active.status === "error" || active.status === "notFound" || active.status === "redirected");
-    const freshSuccess = active?.id === matchId && active.status === "success" && !active.invalid;
-    if (settledFailure || freshSuccess) {
+      active.status !== "pending" &&
+      !(active.status === "success" && active.invalid)
+    ) {
       return Promise.resolve();
     }
     const match =
@@ -496,7 +565,7 @@ export function createRouter<
       matches.cacheMatch(match);
     }
     const controller = match.abortController;
-    const cause = existing && !cached ? match.cause : "preload";
+    const cause = existing && !matches.getCachedMatch(matchId) ? match.cause : "preload";
     const hookOptions: RouteHookOptions = {
       signal: controller.signal,
       shouldRun: () => !controller.signal.aborted,
@@ -505,20 +574,17 @@ export function createRouter<
       deps,
       cause,
     };
-    return loading
-      .loadRoute(match, route, context, hookOptions, false)
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        if (!hookOptions.shouldRun()) {
-          return undefined;
-        }
-        matches.removeCached(match.id);
-        if (isRouteRedirect(error)) {
-          const follow = beginRedirectFollow(location, error.location, redirectFollow);
-          return preloadLocation(error.location, context, follow);
-        }
+    return loading.loadRoute(match, route, context, hookOptions, false).catch((error: unknown) => {
+      if (!hookOptions.shouldRun()) {
         return undefined;
-      });
+      }
+      matches.removeCached(match.id);
+      if (isRouteRedirect(error)) {
+        const follow = beginRedirectFollow(location, error.location, redirectFollow);
+        return preloadLocation(error.location, context, follow);
+      }
+      return undefined;
+    });
   };
 
   const preloadRoute = (routeId: TRouteId, context: TLoadContext): Promise<void> =>
@@ -537,9 +603,18 @@ export function createRouter<
       : preloadAtLocation(routeId, context, normalized, redirectFollow);
   };
 
-  const hasPendingNavigationToDifferentMatch = (matchId: string): boolean => {
+  const refreshTarget = (routeId?: TRouteId) => {
+    const active = matches.getActiveMatch();
     const run = currentRun;
-    return run !== null && !run.controller.signal.aborted && run.matchId !== matchId;
+    if (run && !run.controller.signal.aborted) {
+      if (routeId === undefined && run.matchId !== active?.id) {
+        return undefined;
+      }
+      if (run.routeId === routeId) {
+        return matches.getMatch(run.matchId);
+      }
+    }
+    return routeId === undefined || active?.routeId === routeId ? active : undefined;
   };
 
   return {
@@ -550,21 +625,10 @@ export function createRouter<
     preloadLocation,
     invalidate(routeId) {
       matches.invalidate(routeId);
-      const active = matches.getActiveMatch();
-      if (
-        !active ||
-        (routeId !== undefined && active.routeId !== routeId) ||
-        !lastContext ||
-        (routeId === undefined && hasPendingNavigationToDifferentMatch(active.id))
-      ) {
-        return Promise.resolve();
-      }
-      return navigate(
-        active.routeId,
-        lastContext.value,
-        { history: "none", revalidate: true },
-        active.location,
-      );
+      const target = refreshTarget(routeId);
+      return target && lastContext
+        ? navigate(target.routeId, lastContext.value, { revalidate: true }, target.location)
+        : Promise.resolve();
     },
     getState: matches.getState,
     subscribe: matches.subscribe,
@@ -586,7 +650,6 @@ export function createRouter<
           void handleLocation(location, lastContext.value).catch(() => undefined);
         }
       });
-      // A synchronous replay can stop or restart the router before listen returns.
       if (stopHistory !== detach) {
         unsubscribe();
         return Promise.resolve();
@@ -598,19 +661,11 @@ export function createRouter<
       return handleLocation(location, context);
     },
     revalidate(context: TLoadContext, routeId?: TRouteId): Promise<void> {
-      const active = matches.getActiveMatch();
-      const targetRouteId = routeId ?? active?.routeId;
-      if (
-        targetRouteId === undefined ||
-        (routeId === undefined &&
-          active !== undefined &&
-          hasPendingNavigationToDifferentMatch(active.id))
-      ) {
-        return Promise.resolve();
-      }
-      const target =
-        active?.routeId === targetRouteId ? active.location : locationForRoute(targetRouteId);
-      return navigate(targetRouteId, context, { history: "none", revalidate: true }, target);
+      const target = refreshTarget(routeId);
+      const id = routeId ?? target?.routeId;
+      return id === undefined
+        ? Promise.resolve()
+        : navigate(id, context, { revalidate: true }, target?.location);
     },
     stop() {
       const detach = stopHistory;

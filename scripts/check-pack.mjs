@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -10,7 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-const workdir = mkdtempSync(join(tmpdir(), "uirouter-pack-"));
 const npmCommand = resolveNpmCli();
 const expectedPackageFiles = [
   "CHANGELOG.md",
@@ -36,35 +35,36 @@ function resolveNpmCli() {
     join(dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
     join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
   ];
-  if (process.platform !== "win32") {
-    try {
-      candidates.push(realpathSync(execFileSync("which", ["npm"], { encoding: "utf8" }).trim()));
-    } catch {
-      // The standard bundled paths remain valid on supported non-Windows Node installations.
-    }
-  }
   const npmCli = candidates.find(
     (candidate) => candidate && basename(candidate) === "npm-cli.js" && existsSync(candidate),
   );
-  if (!npmCli) {
-    throw new Error("could not resolve npm-cli.js from the current Node installation");
+  if (npmCli) {
+    return npmCli;
   }
-  return npmCli;
+  if (process.platform !== "win32") {
+    const result = spawnSync("which", ["npm"], { encoding: "utf8" });
+    if (result.status === 0) {
+      const resolved = realpathSync(result.stdout.trim());
+      if (basename(resolved) === "npm-cli.js") {
+        return resolved;
+      }
+    }
+  }
+  throw new Error("could not resolve npm-cli.js from the current Node installation");
 }
 
+const workdir = mkdtempSync(join(tmpdir(), "uirouter-pack-"));
 try {
   const output = runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", workdir], {
     cwd: process.cwd(),
     encoding: "utf8",
   });
-  // npm 12 keys results by package name; earlier npm versions return an array.
   /** @type {Array<{ filename: string; files: Array<{ path: string }> }>} */
   const pack = Object.values(JSON.parse(output));
   const [{ filename, files }] = pack;
-  const paths = files.map((file) => file.path).toSorted();
-  const expected = expectedPackageFiles.toSorted();
-  const missing = expected.filter((path) => !paths.includes(path));
-  const unexpected = paths.filter((path) => !expected.includes(path));
+  const paths = files.map((file) => file.path);
+  const missing = expectedPackageFiles.filter((path) => !paths.includes(path));
+  const unexpected = paths.filter((path) => !expectedPackageFiles.includes(path));
   if (missing.length > 0 || unexpected.length > 0) {
     throw new Error(
       [

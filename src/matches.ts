@@ -4,13 +4,14 @@ import type {
   RouteMatch,
   RouterOptions,
   RouterState,
-  RouterStateSelector,
+  Router,
 } from "./types";
 
-export type MatchStore<TRouteId extends string, TModule, TData> = {
+export type MatchStore<TRouteId extends string, TModule, TData> = Pick<
+  Router<TRouteId, unknown, TModule, TData>,
+  "getState" | "getMatch" | "subscribe" | "subscribeSelector" | "subscribeMatch"
+> & {
   batch: (operation: () => void) => void;
-  getState: () => RouterState<TRouteId, TModule, TData>;
-  getMatch: (matchId: string) => RouteMatch<TRouteId, TModule, TData> | undefined;
   getCachedMatch: (matchId: string) => RouteMatch<TRouteId, TModule, TData> | undefined;
   getActiveMatch: () => RouteMatch<TRouteId, TModule, TData> | undefined;
   setLocation: (location: RouteLocation, resolvedLocation?: RouteLocation | null) => void;
@@ -22,23 +23,13 @@ export type MatchStore<TRouteId extends string, TModule, TData> = {
   updateMatch: (
     matchId: string,
     update: (match: RouteMatch<TRouteId, TModule, TData>) => RouteMatch<TRouteId, TModule, TData>,
-  ) => boolean;
+  ) => void;
   invalidate: (routeId?: TRouteId) => void;
   clear: () => void;
-  subscribe: (listener: (state: RouterState<TRouteId, TModule, TData>) => void) => () => boolean;
-  subscribeSelector: <TSelected>(
-    selector: RouterStateSelector<RouterState<TRouteId, TModule, TData>, TSelected>,
-    listener: (next: TSelected) => void,
-    equal?: (previous: TSelected, next: TSelected) => boolean,
-  ) => () => boolean;
-  subscribeMatch: (
-    matchId: string,
-    listener: (match: RouteMatch<TRouteId, TModule, TData> | undefined) => void,
-  ) => () => boolean;
+  invalidationCount: (matchId: string) => number;
 };
 
 export function matchIdForLocation(routeId: string, deps: string): string {
-  // JSON escapes null characters, so this form cannot overlap a delimited id.
   if (routeId.includes("\u0000")) {
     return JSON.stringify([routeId, deps]);
   }
@@ -90,6 +81,7 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
   let transactionDepth = 0;
   let dirty = false;
   const changedMatchIds = new Set<string>();
+  const invalidationCounts = new WeakMap<AbortController, number>();
 
   const snapshot = (pool: Pool) => {
     const previous = snapshots.get(pool);
@@ -207,24 +199,26 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
     cacheMatch: (match) => replaceMatch(cached, match.id, match),
     removeCached: (matchId) => replaceMatch(cached, matchId),
     updateMatch(matchId, update) {
-      const pool = pools.find((candidate) => candidate.has(matchId));
-      const current = pool?.get(matchId);
-      if (!pool || !current) {
-        return false;
+      for (const pool of pools) {
+        const current = pool.get(matchId);
+        if (current) {
+          const next = update(current);
+          if (next !== current) {
+            pool.set(matchId, next);
+            snapshots.delete(pool);
+            notify(matchId);
+          }
+          return;
+        }
       }
-      const next = update(current);
-      if (next !== current) {
-        pool.set(matchId, next);
-        snapshots.delete(pool);
-        notify(matchId);
-      }
-      return true;
     },
     invalidate(routeId) {
       batch(() => {
         for (const pool of pools) {
           for (const [id, match] of pool) {
             if (routeId === undefined || match.routeId === routeId) {
+              const controller = match.abortController;
+              invalidationCounts.set(controller, (invalidationCounts.get(controller) ?? 0) + 1);
               pool.set(id, {
                 ...match,
                 invalid: true,
@@ -276,6 +270,10 @@ export function createMatchStore<TRouteId extends string, TModule, TData>(): Mat
         previous = next;
         listener(next);
       });
+    },
+    invalidationCount(matchId) {
+      const match = getMatch(matchId);
+      return match ? (invalidationCounts.get(match.abortController) ?? 0) : 0;
     },
     subscribeMatch(matchId, listener) {
       const current = matchListeners.get(matchId) ?? new Set();

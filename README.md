@@ -38,6 +38,7 @@ const chat = definePage({
   id: "chat",
   path: "/chat",
   component: () => import("./pages/chat.js"),
+  loaderDeps: (context: { userId: string }) => context.userId,
   loader: async (context: { userId: string }, { signal }) => {
     const response = await fetch(`/api/threads/${context.userId}`, { signal });
     return response.json();
@@ -217,6 +218,23 @@ await router.invalidate(); // mark all matches stale
 await router.invalidate("chat"); // single route
 await router.revalidate(context); // force refetch of the active match
 ```
+
+An explicit refresh replaces a running load for the same match. Callers
+waiting for the old load receive the replacement's result. A named
+refresh keeps the pending destination's query and hash. Calling `invalidate()`
+without an id marks every match stale and lets a navigation to another match
+finish. A preload invalidated before it settles stays stale on completion.
+
+Refreshing a transition runs each outstanding lifecycle hook once, even when
+the previous match has already expired from the cache. A refresh during
+`onLeave` can finish loading before that hook returns, so the hook can await
+the new data. The navigation waits for leave to finish before entering the
+refreshed page and reports any hook failure other than cancellation.
+
+During `onEnter`, same-match refreshes share a follow-up load with the latest
+joined URL and context. Schedule these after the hook returns. Awaiting one
+from inside the hook would wait on the hook itself. Changing the dependency
+key starts a new load immediately.
 
 `preload*` populates the cache without making the route active. A settled active
 error or not-found match stays unchanged during preload; use navigation or

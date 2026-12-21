@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Refetch a route invalidated during loading, preserve the pending URL and outstanding lifecycle hooks, and keep invalidated preloads stale. Thanks @SebTardif (#147).
+
 - Leave a settled active route unchanged during preload. A failed or missing page stays failed until navigation or revalidation retries it and updates the router status together with the match, including after a failed retry marks that match invalid. Thanks @SebTardif.
 
 ### CI
