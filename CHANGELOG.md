@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.4 - 2026-12-21
+
+**Highlights:** Refresh a loading route without losing its URL or skipping lifecycle hooks. Preloading leaves active errors intact. For Node 26, development and CI move to 26.15.1 to address CVE-2026-143945 (thanks @joshavant).
+
 ### Fixed
 
 - Refetch a route invalidated during loading, preserve the pending URL and outstanding lifecycle hooks, and keep invalidated preloads stale. Thanks @SebTardif (#147).
