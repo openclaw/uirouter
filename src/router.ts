@@ -190,7 +190,8 @@ export function createRouter<
         matches.updateMatch(matchId, (current) => ({ ...current, location }));
         matches.setLocation(location);
       });
-      return ongoing.promise;
+      await ongoing.promise;
+      return;
     }
 
     if (sameMatch && previous?.status === "success" && !previous.invalid && !revalidating) {

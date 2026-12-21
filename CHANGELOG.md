@@ -8,6 +8,8 @@
 
 ### CI
 
+- Refresh Node 22 and 24 checks, pnpm, TypeScript, type-aware lint and tsdown while preserving the published Node range and zero runtime dependencies.
+
 - Use Node 26.15.1 for the Ubuntu Node 26 check and recommend it for development. Package runtime requirements are unchanged.
 
 - Refresh oxfmt, oxlint, tsdown, Vite, and CodeQL within the two-day dependency cooldown. Thanks @dependabot[bot].

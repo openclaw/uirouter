@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: 24.22.1
+  NODE_VERSION: 24.24.0
 
 jobs:
   publish:
@@ -132,7 +132,7 @@ jobs:
             echo "published=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          if ! printf '%s\n' "${output}" | grep -q "E404"; then
+          if [[ "$output" != *E404* ]]; then
             printf '%s\n' "${output}" >&2
             exit "${status}"
           fi
