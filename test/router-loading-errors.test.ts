@@ -100,7 +100,6 @@ describe("router loading errors", () => {
 
     await expect(router.navigate("page", undefined)).rejects.toBe(componentError);
     rejectLoader(loaderError);
-    // Give an unobserved rejection a turn to reach the test runner.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(router.getState()).toMatchObject({ status: "error" });
     router.stop();
