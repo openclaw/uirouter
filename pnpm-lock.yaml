@@ -188,9 +188,6 @@ importers:
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.12
-      '@typescript/native':
-        specifier: npm:typescript@^7.1.2
-        version: typescript@7.1.2
       oxfmt:
         specifier: ^0.83.0
         version: 0.83.0
@@ -202,10 +199,10 @@ importers:
         version: 7.1.2000
       tsdown:
         specifier: ^0.23.11
-        version: 0.23.11(@typescript/typescript6@6.0.2)
+        version: 0.23.11(typescript@7.1.2)
       typescript:
-        specifier: npm:@typescript/typescript6@^6.0.2
-        version: '@typescript/typescript6@6.0.2'
+        specifier: ^7.1.2
+        version: 7.1.2
       vite:
         specifier: ^8.3.8
         version: 8.4.4(@types/node@26.6.12)
@@ -851,10 +848,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@typescript/typescript6@6.0.2':
-    resolution: {integrity: sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w==}
-    hasBin: true
-
   '@vitest/mocker@5.1.2':
     resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
     peerDependencies:
@@ -1194,11 +1187,6 @@ packages:
         optional: true
       unrun:
         optional: true
-
-  typescript@6.0.3:
-    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
-    engines: {node: '>=14.17'}
-    hasBin: true
 
   typescript@7.1.2:
     resolution: {integrity: sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog==}
@@ -1642,10 +1630,6 @@ snapshots:
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
 
-  '@typescript/typescript6@6.0.2':
-    dependencies:
-      '@typescript/old': typescript@6.0.3
-
   '@vitest/mocker@5.1.2(vite@8.4.4(@types/node@26.6.12))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
@@ -1840,14 +1824,14 @@ snapshots:
 
   resolve-pkg-maps@1.0.0: {}
 
-  rolldown-plugin-dts@0.31.3(@typescript/typescript6@6.0.2)(rolldown@1.5.1):
+  rolldown-plugin-dts@0.31.3(rolldown@1.5.1)(typescript@7.1.2):
     dependencies:
       get-tsconfig: 5.0.0-beta.7
       obug: 3.0.0
       rolldown: 1.5.1
       yuku: 0.30.2
     optionalDependencies:
-      typescript: '@typescript/typescript6@6.0.2'
+      typescript: 7.1.2
     transitivePeerDependencies:
       - '@yuku-toolchain/wasm'
 
@@ -1914,7 +1898,7 @@ snapshots:
 
   tinyps@0.5.2: {}
 
-  tsdown@0.23.11(@typescript/typescript6@6.0.2):
+  tsdown@0.23.11(typescript@7.1.2):
     dependencies:
       cac: 7.1.1
       defu: 6.1.7
@@ -1924,22 +1908,20 @@ snapshots:
       obug: 3.0.0
       picomatch: 4.0.7
       rolldown: 1.5.1
-      rolldown-plugin-dts: 0.31.3(@typescript/typescript6@6.0.2)(rolldown@1.5.1)
+      rolldown-plugin-dts: 0.31.3(rolldown@1.5.1)(typescript@7.1.2)
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyps: 0.5.2
       unconfig-core: 7.5.0
       verkit: 0.5.0
     optionalDependencies:
-      typescript: '@typescript/typescript6@6.0.2'
+      typescript: 7.1.2
     transitivePeerDependencies:
       - '@volar/typescript'
       - '@vue/language-core'
       - '@yuku-toolchain/wasm'
       - tsrs
       - vue-tsc
-
-  typescript@6.0.3: {}
 
   typescript@7.1.2:
     optionalDependencies:
